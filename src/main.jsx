@@ -27,7 +27,7 @@ const ticks = Array.from({ length: 11 }, (_, i) => {
 function Header() {
   return (
     <header className="top">
-      <h1>Перехват</h1>
+      <h1>Тестовый синтезатор</h1>
       <p className="hint">A S D F G H J K — ноты · Shift + нота — запись в шаг · Delete — очистить · Space — старт / стоп</p>
     </header>
   );
