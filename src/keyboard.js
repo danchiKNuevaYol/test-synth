@@ -1,4 +1,4 @@
-const keys = { KeyA:60, KeyS:62, KeyD:64, KeyF:65, KeyG:67, KeyH:69, KeyJ:71, KeyK:72 };
+const keys = { KeyA: 60, KeyS: 62, KeyD: 64, KeyF: 65, KeyG: 67, KeyH: 69, KeyJ: 71, KeyK: 72 };
 const isButton = target => target?.closest?.('button');
 
 export function mountKeyboard(canvas, model, renderer) {
@@ -6,11 +6,13 @@ export function mountKeyboard(canvas, model, renderer) {
   const { signal } = inputs;
   const pressed = new Map();
 
-  function note(midi, down, voice) {
-    window.dispatchEvent(new CustomEvent('perexvat:note', { detail:{ midi, down, voice } }));
+  function emitNote(midi, down, voice) {
+    window.dispatchEvent(new CustomEvent('perexvat:note', {
+      detail: { midi, down, voice }
+    }));
   }
 
-  function keydown(event) {
+  function handleKeyDown(event) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = document.activeElement === canvas;
     const { split, selected } = model.getSnapshot();
@@ -44,7 +46,7 @@ export function mountKeyboard(canvas, model, renderer) {
     pressed.set(event.code, { midi, voice, selected });
     renderer.noteOn(selected);
     if (event.shiftKey) model.setSelectedNote(midi);
-    note(midi, true, voice);
+    emitNote(midi, true, voice);
   }
 
   function release(code) {
@@ -52,14 +54,14 @@ export function mountKeyboard(canvas, model, renderer) {
     if (!held) return;
     pressed.delete(code);
     renderer.noteOff(held.selected);
-    note(held.midi, false, held.voice);
+    emitNote(held.midi, false, held.voice);
   }
 
   function releaseAll() {
     for (const code of pressed.keys()) release(code);
   }
 
-  window.addEventListener('keydown', keydown, { signal });
+  window.addEventListener('keydown', handleKeyDown, { signal });
   window.addEventListener('keyup', event => {
     if (event.code === 'Space' && !isButton(event.target)) event.preventDefault();
     release(event.code);

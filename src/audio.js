@@ -1,26 +1,33 @@
-export function mountAudio(api) {
+export function mountAudio(getState) {
   const frame = { step: -1, spectrum: new Uint8Array(512) };
-  const held = new Map();
+  const heldNotes = new Map();
   const modulators = new Set();
-  const queue = [];
-  const lookahead = .09;
-  let state = api.getState();
-  let context, filter, toneInput, impulseInput, analyser, timer;
-  let nextTime = 0, nextStep = 0, audibleStep = -1;
+  const scheduledSteps = [];
+  const scheduleAhead = 0.09;
+  let state = getState();
+  let context;
+  let toneFilter;
+  let impulseInput;
+  let analyser;
+  let schedulerTimer;
+  let nextTime = 0;
+  let nextStep = 0;
+  let audibleStep = -1;
   let resumeRequest;
   const listeners = new AbortController();
   const { signal } = listeners;
 
   const cutoffHz = value => 180 * Math.pow(9000 / 180, value);
   const fmDepth = (hz, value) => hz * 2.4 * value;
-  const eighth = bpm => 30 / bpm;
+  const eighthNoteDuration = bpm => 30 / bpm;
 
-  function curve(drive, ceiling) {
-    return Float32Array.from({ length: 2049 }, (_, i) =>
-      ceiling * Math.tanh(drive * (i / 1024 - 1)));
+  function saturationCurve(drive, ceiling) {
+    return Float32Array.from({
+      length: 2049
+    }, (_, i) => ceiling * Math.tanh(drive * (i / 1024 - 1)));
   }
 
-  function channel(input, volume, pan, output) {
+  function connectVoice(input, volume, pan, output) {
     const level = context.createGain();
     const panner = context.createStereoPanner();
     level.gain.value = volume;
@@ -28,38 +35,38 @@ export function mountAudio(api) {
     input.connect(level).connect(panner).connect(output);
   }
 
-  function buildAudio() {
+  function createAudioGraph() {
     context = new AudioContext({ latencyHint: 'interactive' });
     const mix = context.createGain();
-    mix.gain.value = .72;
+    mix.gain.value = 0.72;
     const ceiling = context.createWaveShaper();
-    ceiling.curve = curve(1.2, .86);
+    ceiling.curve = saturationCurve(1.2, 0.86);
     analyser = context.createAnalyser();
     analyser.fftSize = 1024;
     mix.connect(ceiling).connect(analyser).connect(context.destination);
 
-    toneInput = filter = context.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = cutoffHz(state.cutoff);
-    filter.Q.value = .65;
+    toneFilter = context.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.frequency.value = cutoffHz(state.cutoff);
+    toneFilter.Q.value = 0.65;
     const toneBus = context.createGain();
-    const delay = context.createDelay(.5);
-    delay.delayTime.value = .155;
+    const delay = context.createDelay(0.5);
+    delay.delayTime.value = 0.155;
     const feedback = context.createGain();
-    feedback.gain.value = .28;
+    feedback.gain.value = 0.28;
     const echo = context.createGain();
-    echo.gain.value = .25;
-    filter.connect(toneBus);
-    filter.connect(delay).connect(feedback).connect(delay);
+    echo.gain.value = 0.25;
+    toneFilter.connect(toneBus);
+    toneFilter.connect(delay).connect(feedback).connect(delay);
     delay.connect(echo).connect(toneBus);
-    channel(toneBus, .29, -.23, mix);
+    connectVoice(toneBus, 0.29, -0.23, mix);
 
     impulseInput = context.createWaveShaper();
-    impulseInput.curve = curve(2.2, 1);
+    impulseInput.curve = saturationCurve(2.2, 1);
     impulseInput.oversample = '2x';
     const impulseBus = context.createGain();
     const reverb = context.createConvolver();
-    const length = Math.round(context.sampleRate * .19);
+    const length = Math.round(context.sampleRate * 0.19);
     const response = context.createBuffer(2, length, context.sampleRate);
     for (let ch = 0; ch < response.numberOfChannels; ch++) {
       const samples = response.getChannelData(ch);
@@ -69,31 +76,33 @@ export function mountAudio(api) {
     }
     reverb.buffer = response;
     const wet = context.createGain();
-    wet.gain.value = .24;
+    wet.gain.value = 0.24;
     impulseInput.connect(impulseBus);
     impulseInput.connect(reverb).connect(wet).connect(impulseBus);
-    channel(impulseBus, .25, .23, mix);
+    connectVoice(impulseBus, 0.25, 0.23, mix);
 
     context.addEventListener('statechange', () => {
-      if (context.state === 'running' && state.playing && timer == null) start();
+      if (context.state === 'running' && state.playing && schedulerTimer == null) startTransport();
     }, { signal });
   }
 
-  function unlock(event) {
+  function unlockAudio(event) {
     if (!event.isTrusted) return;
-    if (!context) buildAudio();
+    if (!context) createAudioGraph();
     if (context.state === 'running' || resumeRequest) return;
-    resumeRequest = context.resume().catch(() => {}).finally(() => { resumeRequest = null; });
+    resumeRequest = context.resume().catch(() => {}).finally(() => {
+      resumeRequest = null;
+    });
   }
 
-  function playNote(midi, voice, time, duration) {
+  function startNote(midi, voice, time, duration) {
     const tone = voice === 'tone';
     const hz = 440 * 2 ** ((midi - 69) / 12);
-    const attack = tone ? .035 : .004;
-    const decay = tone ? .13 : .055;
-    const peak = tone ? .46 : .38;
-    const sustain = tone ? .29 : .065;
-    const releaseTime = tone ? .145 : .072;
+    const attack = tone ? 0.035 : 0.004;
+    const decay = tone ? 0.13 : 0.055;
+    const peak = tone ? 0.46 : 0.38;
+    const sustain = tone ? 0.29 : 0.065;
+    const releaseTime = tone ? 0.145 : 0.072;
     const oscillator = context.createOscillator();
     oscillator.type = tone ? 'triangle' : 'sine';
     oscillator.frequency.value = hz;
@@ -102,65 +111,65 @@ export function mountAudio(api) {
     gain.setValueAtTime(0, time);
     gain.linearRampToValueAtTime(peak, time + attack);
     gain.linearRampToValueAtTime(sustain, time + attack + decay);
-    oscillator.connect(envelope).connect(tone ? toneInput : impulseInput);
+    oscillator.connect(envelope).connect(tone ? toneFilter : impulseInput);
 
-    let mod, depth, modulation;
+    let fmOscillator;
+    let depthNode;
+    let modulation;
     if (!tone) {
-      mod = context.createOscillator();
-      mod.frequency.value = 2 * hz;
-      depth = context.createGain();
-      depth.gain.value = fmDepth(hz, state.metal);
-      modulation = { hz, gain: depth.gain };
+      fmOscillator = context.createOscillator();
+      fmOscillator.frequency.value = 2 * hz;
+      depthNode = context.createGain();
+      depthNode.gain.value = fmDepth(hz, state.metal);
+      modulation = { hz, gain: depthNode.gain };
       modulators.add(modulation);
-      mod.connect(depth).connect(oscillator.frequency);
-      mod.start(time);
+      fmOscillator.connect(depthNode).connect(oscillator.frequency);
+      fmOscillator.start(time);
     }
     oscillator.onended = () => {
       oscillator.disconnect();
       envelope.disconnect();
-      if (mod) {
+      if (fmOscillator) {
         modulators.delete(modulation);
-        mod.disconnect();
-        depth.disconnect();
+        fmOscillator.disconnect();
+        depthNode.disconnect();
       }
     };
     oscillator.start(time);
 
     function stopAt(at) {
       oscillator.stop(at);
-      if (mod) mod.stop(at);
+      if (fmOscillator) fmOscillator.stop(at);
     }
 
     function release(at) {
       const age = Math.max(0, at - time);
-      const level = age < attack ? peak * age / attack :
-        peak + (sustain - peak) * Math.min(1, (age - attack) / decay);
+      const level = age < attack ? peak * age / attack : peak + (sustain - peak) * Math.min(1, (age - attack) / decay);
       gain.cancelScheduledValues(at);
-      // Restore the ramp up to the release point when scheduling in advance.
       gain.linearRampToValueAtTime(level, at);
       gain.linearRampToValueAtTime(0, at + releaseTime);
       stopAt(at + releaseTime);
     }
 
     if (duration != null) release(time + duration);
-    return { release, cancel: () => stopAt(context.currentTime) };
+    return { release, stopAt };
   }
 
   function schedule() {
     if (context.state !== 'running') return;
     const now = context.currentTime;
-    const interval = eighth(state.bpm);
-    // Keep the loop phase when the main thread has missed a scheduling window.
+    const interval = eighthNoteDuration(state.bpm);
+
     if (nextTime < now) {
       const missed = Math.ceil((now - nextTime) / interval);
       nextStep = (nextStep + missed) % 8;
       nextTime += missed * interval;
     }
-    while (nextTime < now + lookahead) {
+    while (nextTime < now + scheduleAhead) {
       const midi = state.steps[nextStep];
       const voice = nextStep < state.split ? 'tone' : 'impulse';
-      const note = midi == null ? null : playNote(midi, voice, nextTime, interval * .78);
-      queue.push({ step: nextStep, time: nextTime, note });
+      const note = midi == null ? null : startNote(midi, voice, nextTime, interval * 0.78);
+      scheduledSteps.push({ step: nextStep, time: nextTime, note });
       nextStep = (nextStep + 1) % 8;
       nextTime += interval;
     }
@@ -173,53 +182,54 @@ export function mountAudio(api) {
     const outputTime = timestamp?.performanceTime > 0
       ? Math.min(now, timestamp.contextTime + (performance.now() - timestamp.performanceTime) / 1000)
       : now;
-    while (queue.length && queue[0].time <= outputTime) audibleStep = queue.shift().step;
+    while (scheduledSteps.length && scheduledSteps[0].time <= outputTime) audibleStep = scheduledSteps.shift().step;
   }
 
-  function start() {
-    nextTime = context.currentTime + .025;
+  function startTransport() {
+    nextTime = context.currentTime + 0.025;
     nextStep = 0;
-    timer = setInterval(schedule, 20);
+    schedulerTimer = setInterval(schedule, 20);
     schedule();
   }
 
   function discardFuture(now) {
-    const first = queue.findIndex(event => event.time > now);
+    const first = scheduledSteps.findIndex(event => event.time > now);
     if (first < 0) return;
-    const pending = queue.splice(first);
+    const pending = scheduledSteps.splice(first);
     nextTime = pending[0].time;
     nextStep = pending[0].step;
-    for (const event of pending) event.note?.cancel();
+    for (const event of pending) event.note?.stopAt(now);
   }
 
-  function change() {
+  function handleStateChange() {
     const previous = state;
-    state = api.getState();
+    state = getState();
     if (!context) return;
     const now = context.currentTime;
     if (state.cutoff !== previous.cutoff) {
-      filter.frequency.setTargetAtTime(cutoffHz(state.cutoff), now, .025);
+      toneFilter.frequency.setTargetAtTime(cutoffHz(state.cutoff), now, 0.025);
     }
     if (state.metal !== previous.metal) {
-      for (const { hz, gain } of modulators) gain.setTargetAtTime(fmDepth(hz, state.metal), now, .018);
+      for (const { hz, gain } of modulators) {
+        gain.setTargetAtTime(fmDepth(hz, state.metal), now, 0.018);
+      }
     }
 
     if (!state.playing) {
-      if (timer != null) clearInterval(timer);
-      timer = null;
+      if (schedulerTimer != null) clearInterval(schedulerTimer);
+      schedulerTimer = null;
       discardFuture(now);
-      queue.length = 0;
+      scheduledSteps.length = 0;
       audibleStep = -1;
       return;
     }
-    if (timer == null) {
-      if (context.state === 'running') start();
+    if (schedulerTimer == null) {
+      if (context.state === 'running') startTransport();
       return;
     }
 
     const tempoChanged = state.bpm !== previous.bpm;
-    if (tempoChanged || state.split !== previous.split ||
-        state.steps.some((midi, i) => midi !== previous.steps[i])) {
+    if (tempoChanged || state.split !== previous.split || state.steps.some((midi, i) => midi !== previous.steps[i])) {
       discardFuture(now);
       if (tempoChanged) {
         nextTime = now + (nextTime - now) * previous.bpm / state.bpm;
@@ -228,23 +238,23 @@ export function mountAudio(api) {
     }
   }
 
-  function manual({ detail: { midi, down, voice } }) {
+  function handleManualNote({ detail: { midi, down, voice } }) {
     if (!context) return;
     const key = voice + ':' + midi;
     const now = context.currentTime;
     if (down) {
-      if (!held.has(key)) held.set(key, playNote(midi, voice, now));
+      if (!heldNotes.has(key)) heldNotes.set(key, startNote(midi, voice, now));
     } else {
-      held.get(key)?.release(now);
-      held.delete(key);
+      heldNotes.get(key)?.release(now);
+      heldNotes.delete(key);
     }
   }
 
-  window.addEventListener('pointerdown', unlock, { capture: true, signal });
-  window.addEventListener('keydown', unlock, { capture: true, signal });
-  window.addEventListener('click', unlock, { capture: true, signal });
-  window.addEventListener('perexvat:change', change, { signal });
-  window.addEventListener('perexvat:note', manual, { signal });
+  window.addEventListener('pointerdown', unlockAudio, { capture: true, signal });
+  window.addEventListener('keydown', unlockAudio, { capture: true, signal });
+  window.addEventListener('click', unlockAudio, { capture: true, signal });
+  window.addEventListener('perexvat:change', handleStateChange, { signal });
+  window.addEventListener('perexvat:note', handleManualNote, { signal });
   return {
     getAudioFrame() {
       if (analyser) analyser.getByteFrequencyData(frame.spectrum);
@@ -254,12 +264,12 @@ export function mountAudio(api) {
     },
     dispose() {
       listeners.abort();
-      if (timer != null) clearInterval(timer);
-      timer = null;
-      queue.length = 0;
-      held.clear();
+      if (schedulerTimer != null) clearInterval(schedulerTimer);
+      schedulerTimer = null;
+      scheduledSteps.length = 0;
+      heldNotes.clear();
       modulators.clear();
       if (context && context.state !== 'closed') void context.close();
-    },
+    }
   };
 }
